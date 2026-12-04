@@ -3,12 +3,9 @@
 package e2e
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"time"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -16,281 +13,202 @@ import (
 	"github.com/kash2104/villagedb-operator/test/utils"
 )
 
-const namespace = "villagesql-operator-system"
+func kubectl(args ...string) (string, error) {
+	output, err := utils.Run(exec.Command("kubectl", args...))
+	return strings.TrimSpace(output), err
+}
 
-const serviceAccountName = "villagesql-operator-controller-manager"
+func kubectlApply(manifest string) error {
+	cmd := exec.Command("kubectl", "apply", "-f", "-")
+	cmd.Stdin = strings.NewReader(manifest)
+	_, err := utils.Run(cmd)
+	return err
+}
 
-const metricsServiceName = "villagesql-operator-controller-manager-metrics-service"
+func get(resource, jsonPath string) string {
+	output, err := kubectl("-n", testNamespace, "get", resource, "-o", "jsonpath="+jsonPath)
+	if err != nil {
+		return ""
+	}
+	return output
+}
 
-const metricsRoleBindingName = "villagesql-operator-metrics-binding"
+func exists(resource string) bool {
+	_, err := kubectl("-n", testNamespace, "get", resource)
+	return err == nil
+}
 
-var _ = Describe("Manager", Ordered, func() {
-	var controllerPodName string
+func readyReason(name string) string {
+	return get("villagedb/"+name, `{.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].reason}`)
+}
 
-	BeforeAll(func() {
-		By("creating manager namespace")
-		cmd := exec.Command("kubectl", "create", "ns", namespace)
-		_, err := utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to create namespace")
+func villageDBManifest(name, size string) string {
+	return fmt.Sprintf(`apiVersion: database.villagesql.com/v1alpha1
+kind: VillageDB
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  version: mysql-9.7_0.0.8
+  storage:
+    size: %s
+`, name, testNamespace, size)
+}
 
-		By("labeling the namespace to enforce the restricted security policy")
-		cmd = exec.Command("kubectl", "label", "--overwrite", "ns", namespace,
-			"pod-security.kubernetes.io/enforce=restricted")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
+func runSQL(villageDB, statement string) (string, error) {
+	const podName = "sql-client"
+	_, _ = kubectl("-n", testNamespace, "delete", "pod", podName, "--ignore-not-found", "--wait=true")
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  restartPolicy: Never
+  containers:
+  - name: client
+    image: %[3]s
+    command: ["sh", "-c", "MYSQL_PWD=\"$ROOT_PASSWORD\" mysql -h %[4]s.%[2]s.svc.cluster.local -P 3306 -uroot -N -e \"$STATEMENT\""]
+    env:
+    - name: STATEMENT
+      value: %[5]q
+    - name: ROOT_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: %[4]s-credentials
+          key: MYSQL_ROOT_PASSWORD
+`, podName, testNamespace, databaseImage, villageDB, statement)
+	if err := kubectlApply(manifest); err != nil {
+		return "", err
+	}
+	defer func() { _, _ = kubectl("-n", testNamespace, "delete", "pod", podName, "--wait=false") }()
+	if _, err := kubectl("-n", testNamespace, "wait", "pod/"+podName,
+		"--for=jsonpath={.status.phase}=Succeeded", "--timeout=2m"); err != nil {
+		logs, _ := kubectl("-n", testNamespace, "logs", podName)
+		return logs, err
+	}
+	return kubectl("-n", testNamespace, "logs", podName)
+}
 
-		By("installing CRDs")
-		cmd = exec.Command("make", "install")
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
-
-		By("deploying the controller-manager")
-		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
-	})
-
-	AfterAll(func() {
-		By("cleaning up the curl pod for metrics")
-		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
-		_, _ = utils.Run(cmd)
-
-		By("undeploying the controller-manager")
-		cmd = exec.Command("make", "undeploy")
-		_, _ = utils.Run(cmd)
-
-		By("uninstalling CRDs")
-		cmd = exec.Command("make", "uninstall")
-		_, _ = utils.Run(cmd)
-
-		By("removing manager namespace")
-		cmd = exec.Command("kubectl", "delete", "ns", namespace)
-		_, _ = utils.Run(cmd)
-	})
-
+var _ = Describe("VillageDB lifecycle", Ordered, func() {
 	AfterEach(func() {
-		specReport := CurrentSpecReport()
-		if specReport.Failed() {
-			By("Fetching controller manager pod logs")
-			cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
-			controllerLogs, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Controller logs:\n %s", controllerLogs)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get Controller logs: %s", err)
-			}
-
-			By("Fetching Kubernetes events")
-			cmd = exec.Command("kubectl", "get", "events", "-n", namespace, "--sort-by=.lastTimestamp")
-			eventsOutput, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Kubernetes events:\n%s", eventsOutput)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get Kubernetes events: %s", err)
-			}
-
-			By("Fetching curl-metrics logs")
-			cmd = exec.Command("kubectl", "logs", "curl-metrics", "-n", namespace)
-			metricsOutput, err := utils.Run(cmd)
-			if err == nil {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Metrics logs:\n %s", metricsOutput)
-			} else {
-				_, _ = fmt.Fprintf(GinkgoWriter, "Failed to get curl-metrics logs: %s", err)
-			}
-
-			By("Fetching controller manager pod description")
-			cmd = exec.Command("kubectl", "describe", "pod", controllerPodName, "-n", namespace)
-			podDescription, err := utils.Run(cmd)
-			if err == nil {
-				fmt.Println("Pod description:\n", podDescription)
-			} else {
-				fmt.Println("Failed to describe controller pod")
-			}
+		if CurrentSpecReport().Failed() {
+			output, _ := kubectl("-n", testNamespace, "get", "villagedb,statefulset,service,secret,pvc,pod,events", "-o", "wide")
+			_, _ = fmt.Fprintf(GinkgoWriter, "namespace state:\n%s\n", output)
+			logs, _ := kubectl("-n", managerNamespace, "logs", "deployment/villagesql-operator-controller-manager", "--tail=100")
+			_, _ = fmt.Fprintf(GinkgoWriter, "operator logs:\n%s\n", logs)
 		}
 	})
 
-	SetDefaultEventuallyTimeout(2 * time.Minute)
-	SetDefaultEventuallyPollingInterval(time.Second)
+	It("provisions a database that accepts SQL connections", func() {
+		Expect(kubectlApply(villageDBManifest("demo-db", "5Gi"))).To(Succeed())
 
-	Context("Manager", func() {
-		It("should run successfully", func() {
-			By("validating that the controller-manager pod is running as expected")
-			verifyControllerUp := func(g Gomega) {
-				By("getting the name of the controller-manager pod")
-				cmd := exec.Command("kubectl", "get",
-					"pods", "-l", "control-plane=controller-manager",
-					"-o", "go-template={{ range .items }}"+
-						"{{ if not .metadata.deletionTimestamp }}"+
-						"{{ .metadata.name }}"+
-						"{{ \"\\n\" }}{{ end }}{{ end }}",
-					"-n", namespace,
-				)
+		Eventually(func() string { return get("villagedb/demo-db", "{.status.phase}") }).Should(Equal("Running"))
+		Expect(readyReason("demo-db")).To(Equal("True/DatabaseReady"))
+		Expect(get("villagedb/demo-db", "{.status.endpoint}")).To(Equal("demo-db." + testNamespace + ".svc.cluster.local:3306"))
+		Expect(get("villagedb/demo-db", "{.status.observedVersion}")).To(Equal("mysql-9.7_0.0.8"))
 
-				podOutput, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred(), "Failed to retrieve controller-manager pod information")
-				podNames := utils.GetNonEmptyLines(podOutput)
-				g.Expect(podNames).To(HaveLen(1), "expected 1 controller pod running")
-				controllerPodName = podNames[0]
-				g.Expect(controllerPodName).To(ContainSubstring("controller-manager"))
+		for _, resource := range []string{"secret/demo-db-credentials", "pvc/demo-db-data", "statefulset/demo-db", "service/demo-db"} {
+			Expect(get(resource, "{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}")).To(
+				Equal("VillageDB/demo-db"), "%s must be owned by the VillageDB", resource)
+		}
+		Expect(get("pod/demo-db-0", "{.spec.volumes[0].persistentVolumeClaim.claimName}")).To(Equal("demo-db-data"))
 
-				By("validating the pod's status")
-				cmd = exec.Command("kubectl", "get",
-					"pods", controllerPodName, "-o", "jsonpath={.status.phase}",
-					"-n", namespace,
-				)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("Running"), "Incorrect controller-manager pod status")
-			}
-			Eventually(verifyControllerUp).Should(Succeed())
-		})
+		output, err := runSQL("demo-db", "CREATE DATABASE app; CREATE TABLE app.notes (body VARCHAR(64)); INSERT INTO app.notes VALUES ('persisted'); SELECT body FROM app.notes")
+		Expect(err).NotTo(HaveOccurred(), output)
+		Expect(output).To(Equal("persisted"))
+	})
 
-		It("should ensure the metrics endpoint is serving metrics", func() {
-			By("creating a ClusterRoleBinding for the service account to allow access to metrics")
-			cmd := exec.Command("kubectl", "create", "clusterrolebinding", metricsRoleBindingName,
-				"--clusterrole=villagesql-operator-metrics-reader",
-				fmt.Sprintf("--serviceaccount=%s:%s", namespace, serviceAccountName),
-			)
-			_, err := utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create ClusterRoleBinding")
+	It("recovers after the database pod is deleted", func() {
+		originalUID := get("pod/demo-db-0", "{.metadata.uid}")
+		_, err := kubectl("-n", testNamespace, "delete", "pod", "demo-db-0", "--wait=false")
+		Expect(err).NotTo(HaveOccurred())
 
-			By("validating that the metrics service is available")
-			cmd = exec.Command("kubectl", "get", "service", metricsServiceName, "-n", namespace)
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Metrics service should exist")
+		Eventually(func() string { return get("pod/demo-db-0", "{.metadata.uid}") }).ShouldNot(Or(Equal(originalUID), BeEmpty()))
+		Eventually(func() string { return readyReason("demo-db") }).Should(Equal("True/DatabaseReady"))
 
-			By("getting the service account token")
-			token, err := serviceAccountToken()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(token).NotTo(BeEmpty())
+		output, err := runSQL("demo-db", "SELECT body FROM app.notes")
+		Expect(err).NotTo(HaveOccurred(), output)
+		Expect(output).To(Equal("persisted"))
+	})
 
-			By("ensuring the controller pod is ready")
-			verifyControllerPodReady := func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "pod", controllerPodName, "-n", namespace,
-					"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("True"), "Controller pod not ready")
-			}
-			Eventually(verifyControllerPodReady, 3*time.Minute, time.Second).Should(Succeed())
+	It("recreates a deleted Service", func() {
+		originalUID := get("service/demo-db", "{.metadata.uid}")
+		_, err := kubectl("-n", testNamespace, "delete", "service", "demo-db")
+		Expect(err).NotTo(HaveOccurred())
 
-			By("verifying that the controller manager is serving the metrics server")
-			verifyMetricsServerStarted := func(g Gomega) {
-				cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(ContainSubstring("Serving metrics server"),
-					"Metrics server not yet started")
-			}
-			Eventually(verifyMetricsServerStarted, 3*time.Minute, time.Second).Should(Succeed())
+		Eventually(func() string { return get("service/demo-db", "{.metadata.uid}") }).ShouldNot(Or(Equal(originalUID), BeEmpty()))
+		output, err := runSQL("demo-db", "SELECT 1")
+		Expect(err).NotTo(HaveOccurred(), output)
+		Expect(output).To(Equal("1"))
+	})
 
-			// +kubebuilder:scaffold:e2e-metrics-webhooks-readiness
+	It("reports missing credentials instead of generating a new password and recovers when restored", func() {
+		password := get("secret/demo-db-credentials", "{.data.MYSQL_ROOT_PASSWORD}")
+		Expect(password).NotTo(BeEmpty())
+		_, err := kubectl("-n", testNamespace, "delete", "secret", "demo-db-credentials")
+		Expect(err).NotTo(HaveOccurred())
 
-			By("creating the curl-metrics pod to access the metrics endpoint")
-			cmd = exec.Command("kubectl", "run", "curl-metrics", "--restart=Never",
-				"--namespace", namespace,
-				"--image=curlimages/curl:latest",
-				"--overrides",
-				fmt.Sprintf(`{
-					"spec": {
-						"containers": [{
-							"name": "curl",
-							"image": "curlimages/curl:latest",
-							"command": ["/bin/sh", "-c"],
-							"args": [
-								"for i in $(seq 1 30); do curl -v -k -H 'Authorization: Bearer %s' https://%s.%s.svc.cluster.local:8443/metrics && exit 0 || sleep 2; done; exit 1"
-							],
-							"securityContext": {
-								"readOnlyRootFilesystem": true,
-								"allowPrivilegeEscalation": false,
-								"capabilities": {
-									"drop": ["ALL"]
-								},
-								"runAsNonRoot": true,
-								"runAsUser": 1000,
-								"seccompProfile": {
-									"type": "RuntimeDefault"
-								}
-							}
-						}],
-						"serviceAccountName": "%s"
-					}
-				}`, token, metricsServiceName, namespace, serviceAccountName))
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create curl-metrics pod")
+		Eventually(func() string { return readyReason("demo-db") }).Should(Equal("False/MissingCredentials"))
+		Expect(get("villagedb/demo-db", "{.status.phase}")).To(Equal("Failed"))
+		Consistently(func() bool { return exists("secret/demo-db-credentials") }, "10s", "2s").Should(BeFalse())
 
-			By("waiting for the curl-metrics pod to complete.")
-			verifyCurlUp := func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "pods", "curl-metrics",
-					"-o", "jsonpath={.status.phase}",
-					"-n", namespace)
-				output, err := utils.Run(cmd)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(Equal("Succeeded"), "curl pod in wrong status")
-			}
-			Eventually(verifyCurlUp, 5*time.Minute).Should(Succeed())
+		Expect(kubectlApply(fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: demo-db-credentials
+  namespace: %s
+data:
+  MYSQL_ROOT_PASSWORD: %s
+`, testNamespace, password))).To(Succeed())
+		Eventually(func() string { return readyReason("demo-db") }).Should(Equal("True/DatabaseReady"))
+		Expect(get("secret/demo-db-credentials", "{.metadata.ownerReferences[0].name}")).To(Equal("demo-db"))
+	})
 
-			By("getting the metrics by checking curl-metrics logs")
-			verifyMetricsAvailable := func(g Gomega) {
-				metricsOutput, err := getMetricsOutput()
-				g.Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
-				g.Expect(metricsOutput).NotTo(BeEmpty())
-				g.Expect(metricsOutput).To(ContainSubstring("< HTTP/1.1 200 OK"))
-			}
-			Eventually(verifyMetricsAvailable, 2*time.Minute).Should(Succeed())
-		})
+	It("keeps managing resources after the operator restarts", func() {
+		statefulSetVersion := get("statefulset/demo-db", "{.metadata.resourceVersion}")
+		_, err := kubectl("-n", managerNamespace, "rollout", "restart", "deployment/villagesql-operator-controller-manager")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("-n", managerNamespace, "rollout", "status", "deployment/villagesql-operator-controller-manager", "--timeout=3m")
+		Expect(err).NotTo(HaveOccurred())
 
-		// +kubebuilder:scaffold:e2e-webhooks-checks
+		Expect(readyReason("demo-db")).To(Equal("True/DatabaseReady"))
+		Expect(get("statefulset/demo-db", "{.metadata.resourceVersion}")).To(Equal(statefulSetVersion))
 
+		_, err = kubectl("-n", testNamespace, "delete", "service", "demo-db")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() bool { return exists("service/demo-db") }).Should(BeTrue())
+	})
+
+	It("isolates multiple VillageDB instances", func() {
+		Expect(kubectlApply(villageDBManifest("orders-db", "2Gi"))).To(Succeed())
+		Eventually(func() string { return readyReason("orders-db") }).Should(Equal("True/DatabaseReady"))
+
+		Expect(get("secret/orders-db-credentials", "{.data.MYSQL_ROOT_PASSWORD}")).NotTo(
+			Equal(get("secret/demo-db-credentials", "{.data.MYSQL_ROOT_PASSWORD}")))
+		Expect(get("pvc/orders-db-data", "{.spec.resources.requests.storage}")).To(Equal("2Gi"))
+		Expect(get("pod/orders-db-0", "{.spec.volumes[0].persistentVolumeClaim.claimName}")).To(Equal("orders-db-data"))
+
+		output, err := runSQL("orders-db", "SHOW DATABASES LIKE 'app'")
+		Expect(err).NotTo(HaveOccurred(), output)
+		Expect(output).To(BeEmpty(), "orders-db must not see demo-db data")
+	})
+
+	It("deletes all owned resources, including the PVC, when a VillageDB is deleted", func() {
+		volumeName := get("pvc/demo-db-data", "{.spec.volumeName}")
+		Expect(volumeName).NotTo(BeEmpty())
+		_, err := kubectl("-n", testNamespace, "delete", "villagedb", "demo-db", "orders-db")
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, resource := range []string{
+			"statefulset/demo-db", "service/demo-db", "secret/demo-db-credentials", "pvc/demo-db-data",
+			"statefulset/orders-db", "service/orders-db", "secret/orders-db-credentials", "pvc/orders-db-data",
+		} {
+			Eventually(func() bool { return exists(resource) }).Should(BeFalse(), "%s should be garbage collected", resource)
+		}
+		Eventually(func() error {
+			_, err := kubectl("get", "pv", volumeName)
+			return err
+		}).Should(HaveOccurred(), "PV %s should be removed by its Delete reclaim policy", volumeName)
 	})
 })
-
-func serviceAccountToken() (string, error) {
-	const tokenRequestRawString = `{
-		"apiVersion": "authentication.k8s.io/v1",
-		"kind": "TokenRequest"
-	}`
-
-	By("creating temporary file to store the token request")
-	secretName := fmt.Sprintf("%s-token-request", serviceAccountName)
-	tokenRequestFile := filepath.Join("/tmp", secretName)
-	err := os.WriteFile(tokenRequestFile, []byte(tokenRequestRawString), os.FileMode(0o644))
-	if err != nil {
-		return "", err
-	}
-
-	var out string
-	verifyTokenCreation := func(g Gomega) {
-		By("executing kubectl command to create the token")
-		cmd := exec.Command("kubectl", "create", "--raw", fmt.Sprintf(
-			"/api/v1/namespaces/%s/serviceaccounts/%s/token",
-			namespace,
-			serviceAccountName,
-		), "-f", tokenRequestFile)
-
-		output, err := cmd.CombinedOutput()
-		g.Expect(err).NotTo(HaveOccurred())
-
-		By("parsing the JSON output to extract the token")
-		var token tokenRequest
-		err = json.Unmarshal(output, &token)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		out = token.Status.Token
-	}
-	Eventually(verifyTokenCreation).Should(Succeed())
-
-	return out, err
-}
-
-func getMetricsOutput() (string, error) {
-	By("getting the curl-metrics logs")
-	cmd := exec.Command("kubectl", "logs", "curl-metrics", "-n", namespace)
-	return utils.Run(cmd)
-}
-
-type tokenRequest struct {
-	Status struct {
-		Token string `json:"token"`
-	} `json:"status"`
-}

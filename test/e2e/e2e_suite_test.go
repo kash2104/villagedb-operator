@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -14,72 +15,51 @@ import (
 	"github.com/kash2104/villagedb-operator/test/utils"
 )
 
-var (
-	managerImage = "example.com/villagesql-operator:v0.0.1"
-
-	shouldCleanupCertManager = false
+const (
+	managerImage     = "villagesql-operator:0.1.0"
+	databaseImage    = "villagesql/server:mysql-9.7_0.0.8"
+	managerNamespace = "villagesql-operator-system"
+	testNamespace    = "villagedb-e2e"
 )
 
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
+	SetDefaultEventuallyTimeout(5 * time.Minute)
+	SetDefaultEventuallyPollingInterval(2 * time.Second)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting villagesql-operator e2e test suite\n")
 	RunSpecs(t, "e2e suite")
 }
 
 var _ = BeforeSuite(func() {
+	Expect(os.Setenv("KUBECTL_KUBERC", "false")).To(Succeed())
+
 	By("building the manager image")
-	cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage))
-	_, err := utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	_, err := utils.Run(exec.Command("make", "docker-build", "IMG="+managerImage))
+	Expect(err).NotTo(HaveOccurred())
 
-	By("loading the manager image on Kind")
-	err = utils.LoadImageToKindClusterWithName(managerImage)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
+	By("loading the manager and VillageSQL images into kind")
+	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed())
+	if _, err := utils.Run(exec.Command("docker", "image", "inspect", databaseImage)); err != nil {
+		_, err = utils.Run(exec.Command("docker", "pull", databaseImage))
+		Expect(err).NotTo(HaveOccurred())
+	}
+	Expect(utils.LoadImageToKindClusterWithName(databaseImage)).To(Succeed())
 
-	configureKubectlKubeRC()
-	setupCertManager()
+	By("installing the CRD and deploying the operator")
+	_, err = utils.Run(exec.Command("make", "install"))
+	Expect(err).NotTo(HaveOccurred())
+	_, err = utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
+	Expect(err).NotTo(HaveOccurred())
+	_, err = kubectl("-n", managerNamespace, "rollout", "status", "deployment/villagesql-operator-controller-manager", "--timeout=3m")
+	Expect(err).NotTo(HaveOccurred())
+
+	_, err = kubectl("create", "namespace", testNamespace)
+	Expect(err).NotTo(HaveOccurred())
 })
 
 var _ = AfterSuite(func() {
-	teardownCertManager()
+	By("removing the test namespace, operator and CRD")
+	_, _ = kubectl("delete", "namespace", testNamespace, "--ignore-not-found", "--timeout=3m")
+	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
+	_, _ = utils.Run(exec.Command("make", "uninstall", "ignore-not-found=true"))
 })
-
-func configureKubectlKubeRC() {
-	if os.Getenv("KUBECTL_KUBERC") != "true" {
-		By("disabling kubectl kuberc for test isolation")
-		err := os.Setenv("KUBECTL_KUBERC", "false")
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to disable kubectl kuberc")
-		_, _ = fmt.Fprintf(GinkgoWriter,
-			"kubectl kuberc disabled for consistent test behavior (override with KUBECTL_KUBERC=true)\n")
-	} else {
-		_, _ = fmt.Fprintf(GinkgoWriter, "kubectl kuberc enabled (KUBECTL_KUBERC=true)\n")
-	}
-}
-
-func setupCertManager() {
-	if os.Getenv("CERT_MANAGER_INSTALL_SKIP") == "true" {
-		_, _ = fmt.Fprintf(GinkgoWriter, "Skipping CertManager installation (CERT_MANAGER_INSTALL_SKIP=true)\n")
-		return
-	}
-
-	By("checking if CertManager is already installed")
-	if utils.IsCertManagerCRDsInstalled() {
-		_, _ = fmt.Fprintf(GinkgoWriter, "CertManager is already installed. Skipping installation.\n")
-		return
-	}
-
-	shouldCleanupCertManager = true
-
-	By("installing CertManager")
-	Expect(utils.InstallCertManager()).To(Succeed(), "Failed to install CertManager")
-}
-
-func teardownCertManager() {
-	if !shouldCleanupCertManager {
-		_, _ = fmt.Fprintf(GinkgoWriter, "Skipping CertManager cleanup (not installed by this suite)\n")
-		return
-	}
-
-	By("uninstalling CertManager")
-	utils.UninstallCertManager()
-}
