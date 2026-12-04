@@ -15,16 +15,17 @@ import (
 )
 
 const (
-	databasePort          = 3306
-	databasePortName      = "mysql"
-	dataDirectory         = "/var/lib/mysql"
-	dataVolumeName        = "data"
-	containerName         = "villagesql"
-	rootPasswordKey       = "MYSQL_ROOT_PASSWORD"
-	passwordLength        = 32
-	passwordAlphabet      = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	managedByLabelValue   = "villagesql-operator"
-	applicationLabelValue = "villagesql"
+	databasePort            = 3306
+	databasePortName        = "mysql"
+	dataDirectory           = "/var/lib/mysql"
+	dataVolumeName          = "data"
+	containerName           = "villagesql"
+	rootPasswordKey         = "MYSQL_ROOT_PASSWORD"
+	credentialsSecretSuffix = "-credentials"
+	passwordLength          = 32
+	passwordAlphabet        = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	managedByLabelValue     = "villagesql-operator"
+	applicationLabelValue   = "villagesql"
 )
 
 var (
@@ -45,7 +46,7 @@ func dataClaimName(villageDB *databasev1alpha1.VillageDB) string {
 }
 
 func credentialsSecretName(villageDB *databasev1alpha1.VillageDB) string {
-	return villageDB.Name + "-credentials"
+	return villageDB.Name + credentialsSecretSuffix
 }
 
 func databaseImage(villageDB *databasev1alpha1.VillageDB) string {
@@ -175,18 +176,21 @@ func buildPodSpec(villageDB *databasev1alpha1.VillageDB) corev1.PodSpec {
 				ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: livenessCommand}},
 				PeriodSeconds:    5,
 				TimeoutSeconds:   5,
+				SuccessThreshold: 1,
 				FailureThreshold: 60,
 			},
 			LivenessProbe: &corev1.Probe{
 				ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: livenessCommand}},
 				PeriodSeconds:    10,
 				TimeoutSeconds:   5,
+				SuccessThreshold: 1,
 				FailureThreshold: 6,
 			},
 			ReadinessProbe: &corev1.Probe{
 				ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: readinessCommand}},
 				PeriodSeconds:    5,
 				TimeoutSeconds:   5,
+				SuccessThreshold: 1,
 				FailureThreshold: 3,
 			},
 		}},
@@ -197,4 +201,46 @@ func buildPodSpec(villageDB *databasev1alpha1.VillageDB) corev1.PodSpec {
 			},
 		}},
 	}
+}
+
+func applyLabels(existing map[string]string, desired map[string]string) map[string]string {
+	if existing == nil {
+		existing = map[string]string{}
+	}
+	for key, value := range desired {
+		existing[key] = value
+	}
+	return existing
+}
+
+func applyServiceSpec(existing *corev1.Service, desired *corev1.Service) {
+	existing.Labels = applyLabels(existing.Labels, desired.Labels)
+	existing.Spec.Type = desired.Spec.Type
+	existing.Spec.Selector = desired.Spec.Selector
+	existing.Spec.Ports = desired.Spec.Ports
+}
+
+func applyStatefulSetSpec(existing *appsv1.StatefulSet, desired *appsv1.StatefulSet) {
+	existing.Labels = applyLabels(existing.Labels, desired.Labels)
+	existing.Spec.Replicas = desired.Spec.Replicas
+
+	template := &existing.Spec.Template
+	desiredPod := desired.Spec.Template.Spec
+	template.Labels = applyLabels(template.Labels, desired.Spec.Template.Labels)
+	template.Spec.TerminationGracePeriodSeconds = desiredPod.TerminationGracePeriodSeconds
+	template.Spec.Volumes = desiredPod.Volumes
+
+	if len(template.Spec.Containers) != 1 || template.Spec.Containers[0].Name != containerName {
+		template.Spec.Containers = desiredPod.Containers
+		return
+	}
+	container := &template.Spec.Containers[0]
+	desiredContainer := desiredPod.Containers[0]
+	container.Image = desiredContainer.Image
+	container.Ports = desiredContainer.Ports
+	container.Env = desiredContainer.Env
+	container.VolumeMounts = desiredContainer.VolumeMounts
+	container.StartupProbe = desiredContainer.StartupProbe
+	container.LivenessProbe = desiredContainer.LivenessProbe
+	container.ReadinessProbe = desiredContainer.ReadinessProbe
 }
