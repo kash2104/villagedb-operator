@@ -5,23 +5,30 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	databasev1alpha1 "github.com/kash2104/villagedb-operator/api/v1alpha1"
 )
+
+const conflictRequeueDelay = time.Second
 
 type VillageDBReconciler struct {
 	client.Client
@@ -41,6 +48,7 @@ func (e *blockedError) Error() string {
 type observedResources struct {
 	claim       *corev1.PersistentVolumeClaim
 	statefulSet *appsv1.StatefulSet
+	pod         *corev1.Pod
 	blockers    []*blockedError
 }
 
@@ -51,6 +59,7 @@ type observedResources struct {
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *VillageDBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -63,11 +72,14 @@ func (r *VillageDBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	observed, reconcileErr := r.reconcileResources(ctx, villageDB)
-	desiredStatus := computeStatus(villageDB, observed, reconcileErr)
-	if err := r.updateStatus(ctx, villageDB, desiredStatus); err != nil {
-		return ctrl.Result{}, errors.Join(reconcileErr, err)
+	if apierrors.IsConflict(reconcileErr) {
+		return ctrl.Result{RequeueAfter: conflictRequeueDelay}, nil
 	}
-	return ctrl.Result{}, reconcileErr
+	statusErr := r.updateStatus(ctx, villageDB, computeStatus(villageDB, observed, reconcileErr))
+	if reconcileErr == nil && apierrors.IsConflict(statusErr) {
+		return ctrl.Result{RequeueAfter: conflictRequeueDelay}, nil
+	}
+	return ctrl.Result{}, errors.Join(reconcileErr, statusErr)
 }
 
 func (r *VillageDBReconciler) reconcileResources(ctx context.Context, villageDB *databasev1alpha1.VillageDB) (*observedResources, error) {
@@ -97,7 +109,21 @@ func (r *VillageDBReconciler) reconcileResources(ctx context.Context, villageDB 
 	if err := r.ensureService(ctx, villageDB); err != nil && !recordBlocker(observed, err) {
 		return observed, err
 	}
-	return observed, nil
+
+	observed.pod, err = r.getDatabasePod(ctx, villageDB)
+	return observed, err
+}
+
+func (r *VillageDBReconciler) getDatabasePod(ctx context.Context, villageDB *databasev1alpha1.VillageDB) (*corev1.Pod, error) {
+	pod := &corev1.Pod{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: villageDB.Namespace, Name: databasePodName(villageDB)}, pod)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting database pod: %w", err)
+	}
+	return pod, nil
 }
 
 func recordBlocker(observed *observedResources, err error) bool {
@@ -276,11 +302,12 @@ func (r *VillageDBReconciler) create(ctx context.Context, villageDB *databasev1a
 
 func (r *VillageDBReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&databasev1alpha1.VillageDB{}).
+		For(&databasev1alpha1.VillageDB{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(villageDBForCredentialsSecret)).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(villageDBForPod)).
 		Named("villagedb").
 		Complete(r)
 }
@@ -291,4 +318,20 @@ func villageDBForCredentialsSecret(_ context.Context, secret client.Object) []re
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: secret.GetNamespace(), Name: name}}}
+}
+
+func villageDBForPod(_ context.Context, pod client.Object) []reconcile.Request {
+	name := pod.GetLabels()[instanceLabel]
+	if name == "" || pod.GetLabels()[managedByLabel] != managedByLabelValue {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: name}}}
+}
+
+func CacheOptions() cache.Options {
+	return cache.Options{
+		ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{managedByLabel: managedByLabelValue})},
+		},
+	}
 }
