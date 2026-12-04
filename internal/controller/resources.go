@@ -3,6 +3,7 @@ package controller
 import (
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"math/big"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -215,9 +216,7 @@ func applyLabels(existing map[string]string, desired map[string]string) map[stri
 	if existing == nil {
 		existing = map[string]string{}
 	}
-	for key, value := range desired {
-		existing[key] = value
-	}
+	maps.Copy(existing, desired)
 	return existing
 }
 

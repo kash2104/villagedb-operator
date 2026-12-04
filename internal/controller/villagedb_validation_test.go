@@ -12,14 +12,14 @@ import (
 
 var _ = Describe("VillageDB API validation", func() {
 	It("accepts the sample specification", func() {
-		villageDB := newVillageDB("validation-sample", "default")
+		villageDB := newVillageDB("validation-sample")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed())
 	})
 
 	DescribeTable("rejects invalid specifications",
 		func(mutate func(*databasev1alpha1.VillageDB), expectedMessage string) {
-			villageDB := newVillageDB("validation-invalid", "default")
+			villageDB := newVillageDB("validation-invalid")
 			mutate(villageDB)
 			err := k8sClient.Create(ctx, villageDB)
 			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid error, got %v", err)
@@ -34,7 +34,7 @@ var _ = Describe("VillageDB API validation", func() {
 	)
 
 	It("rejects changes to immutable fields", func() {
-		villageDB := newVillageDB("validation-immutable", "default")
+		villageDB := newVillageDB("validation-immutable")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
@@ -50,7 +50,7 @@ var _ = Describe("VillageDB API validation", func() {
 	})
 
 	It("persists status through the status subresource only", func() {
-		villageDB := newVillageDB("validation-status", "default")
+		villageDB := newVillageDB("validation-status")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 

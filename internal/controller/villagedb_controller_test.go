@@ -15,11 +15,16 @@ import (
 	databasev1alpha1 "github.com/kash2104/villagedb-operator/api/v1alpha1"
 )
 
-func newVillageDB(name, namespace string) *databasev1alpha1.VillageDB {
+const (
+	testVersion   = "mysql-9.7_0.0.8"
+	testNamespace = "default"
+)
+
+func newVillageDB(name string) *databasev1alpha1.VillageDB {
 	return &databasev1alpha1.VillageDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
 		Spec: databasev1alpha1.VillageDBSpec{
-			Version: "mysql-9.7_0.0.8",
+			Version: testVersion,
 			Storage: databasev1alpha1.StorageSpec{Size: resource.MustParse("5Gi")},
 		},
 	}
@@ -27,7 +32,7 @@ func newVillageDB(name, namespace string) *databasev1alpha1.VillageDB {
 
 var _ = Describe("VillageDB Controller", func() {
 	It("reconciles an existing VillageDB without error", func() {
-		villageDB := newVillageDB("reconcile-basic", "default")
+		villageDB := newVillageDB("reconcile-basic")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
@@ -39,7 +44,7 @@ var _ = Describe("VillageDB Controller", func() {
 	})
 
 	It("provisions owned resources and reuses the generated password", func() {
-		villageDB := newVillageDB("provision", "default")
+		villageDB := newVillageDB("provision")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
@@ -54,11 +59,11 @@ var _ = Describe("VillageDB Controller", func() {
 			"provision":             &appsv1.StatefulSet{},
 		}
 		for name, object := range owned {
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, object)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: testNamespace}, object)).To(Succeed())
 			Expect(metav1.IsControlledBy(object, villageDB)).To(BeTrue(), "%T %s must be controlled by the VillageDB", object, name)
 		}
 		service := &corev1.Service{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "provision", Namespace: "default"}, service)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "provision", Namespace: testNamespace}, service)).To(Succeed())
 		Expect(metav1.IsControlledBy(service, villageDB)).To(BeTrue())
 
 		secret := owned["provision-credentials"].(*corev1.Secret)
@@ -74,7 +79,7 @@ var _ = Describe("VillageDB Controller", func() {
 	It("ignores a VillageDB that no longer exists", func() {
 		reconciler := newTestReconciler()
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{
-			NamespacedName: types.NamespacedName{Name: "does-not-exist", Namespace: "default"},
+			NamespacedName: types.NamespacedName{Name: "does-not-exist", Namespace: testNamespace},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result).To(Equal(reconcile.Result{}))

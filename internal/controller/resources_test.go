@@ -12,11 +12,16 @@ import (
 	databasev1alpha1 "github.com/kash2104/villagedb-operator/api/v1alpha1"
 )
 
+const (
+	sampleName      = "demo-db"
+	sampleNamespace = "apps"
+)
+
 func sampleVillageDB() *databasev1alpha1.VillageDB {
 	return &databasev1alpha1.VillageDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "demo-db", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: sampleName, Namespace: sampleNamespace},
 		Spec: databasev1alpha1.VillageDBSpec{
-			Version: "mysql-9.7_0.0.8",
+			Version: testVersion,
 			Storage: databasev1alpha1.StorageSpec{Size: resource.MustParse("5Gi")},
 		},
 	}
@@ -64,7 +69,7 @@ func TestGeneratePassword(t *testing.T) {
 
 func TestBuildCredentialsSecret(t *testing.T) {
 	secret := buildCredentialsSecret(sampleVillageDB(), "s3cret")
-	if secret.Namespace != "apps" {
+	if secret.Namespace != sampleNamespace {
 		t.Errorf("namespace = %q, want apps", secret.Namespace)
 	}
 	if got := string(secret.Data[rootPasswordKey]); got != "s3cret" {

@@ -17,8 +17,13 @@ import (
 	databasev1alpha1 "github.com/kash2104/villagedb-operator/api/v1alpha1"
 )
 
+const (
+	unrelatedLabelKey = "app"
+	otherNamespace    = "team"
+)
+
 func createAndReconcile(name string) (*databasev1alpha1.VillageDB, *VillageDBReconciler) {
-	villageDB := newVillageDB(name, "default")
+	villageDB := newVillageDB(name)
 	Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 	DeferCleanup(func() {
 		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, villageDB))).To(Succeed())
@@ -44,7 +49,7 @@ func readyCondition(villageDB *databasev1alpha1.VillageDB) *metav1.Condition {
 }
 
 func key(name string) types.NamespacedName {
-	return types.NamespacedName{Name: name, Namespace: "default"}
+	return types.NamespacedName{Name: name, Namespace: testNamespace}
 }
 
 var _ = Describe("VillageDB reconciliation", func() {
@@ -72,7 +77,7 @@ var _ = Describe("VillageDB reconciliation", func() {
 
 		service := &corev1.Service{}
 		Expect(k8sClient.Get(ctx, key("drift"), service)).To(Succeed())
-		service.Spec.Selector = map[string]string{"app": "something-else"}
+		service.Spec.Selector = map[string]string{unrelatedLabelKey: "something-else"}
 		Expect(k8sClient.Update(ctx, service)).To(Succeed())
 
 		reconcileOnce(reconciler, villageDB)
@@ -135,7 +140,7 @@ var _ = Describe("VillageDB reconciliation", func() {
 		reconcileOnce(reconciler, villageDB)
 
 		restored := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "restored-credentials-credentials", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "restored-credentials-credentials", Namespace: testNamespace},
 			Data:       map[string][]byte{rootPasswordKey: originalPassword},
 		}
 		Expect(k8sClient.Create(ctx, restored)).To(Succeed())
@@ -149,23 +154,23 @@ var _ = Describe("VillageDB reconciliation", func() {
 	})
 
 	It("refuses to modify a resource controlled by another owner", func() {
-		other := newVillageDB("other-owner", "default")
+		other := newVillageDB("other-owner")
 		Expect(k8sClient.Create(ctx, other)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, other)).To(Succeed()) })
 
-		villageDB := newVillageDB("conflicted", "default")
+		villageDB := newVillageDB("conflicted")
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
 		foreignService := buildService(villageDB)
-		foreignService.Spec.Selector = map[string]string{"app": "foreign"}
+		foreignService.Spec.Selector = map[string]string{unrelatedLabelKey: "foreign"}
 		Expect(controllerutil.SetControllerReference(other, foreignService, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, foreignService)).To(Succeed())
 
 		reconcileOnce(newTestReconciler(), villageDB)
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignService), foreignService)).To(Succeed())
-		Expect(foreignService.Spec.Selector).To(Equal(map[string]string{"app": "foreign"}))
+		Expect(foreignService.Spec.Selector).To(Equal(map[string]string{unrelatedLabelKey: "foreign"}))
 		Expect(readyCondition(villageDB).Reason).To(Equal(databasev1alpha1.ReasonResourceConflict))
 		Expect(fetchVillageDB(villageDB).Status.Phase).To(Equal(databasev1alpha1.PhaseFailed))
 	})
@@ -189,11 +194,11 @@ var _ = Describe("VillageDB reconciliation", func() {
 	})
 
 	It("maps credentials Secret events to the owning VillageDB name", func() {
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shop-credentials", Namespace: "team"}}
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shop-credentials", Namespace: otherNamespace}}
 		Expect(villageDBForCredentialsSecret(ctx, secret)).To(ConsistOf(
-			reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop", Namespace: "team"}}))
+			reconcile.Request{NamespacedName: types.NamespacedName{Name: "shop", Namespace: otherNamespace}}))
 
-		unrelated := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "registry-token", Namespace: "team"}}
+		unrelated := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "registry-token", Namespace: otherNamespace}}
 		Expect(villageDBForCredentialsSecret(ctx, unrelated)).To(BeEmpty())
 	})
 })
