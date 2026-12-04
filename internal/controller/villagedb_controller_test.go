@@ -3,9 +3,12 @@ package controller
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	databasev1alpha1 "github.com/kash2104/villagedb-operator/api/v1alpha1"
@@ -32,6 +35,39 @@ var _ = Describe("VillageDB Controller", func() {
 			NamespacedName: types.NamespacedName{Name: villageDB.Name, Namespace: villageDB.Namespace},
 		})
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("provisions owned resources and reuses the generated password", func() {
+		villageDB := newVillageDB("provision", "default")
+		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
+
+		reconciler := &VillageDBReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(villageDB)}
+		_, err := reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+
+		owned := map[string]client.Object{
+			"provision-credentials": &corev1.Secret{},
+			"provision-data":        &corev1.PersistentVolumeClaim{},
+			"provision":             &appsv1.StatefulSet{},
+		}
+		for name, object := range owned {
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, object)).To(Succeed())
+			Expect(metav1.IsControlledBy(object, villageDB)).To(BeTrue(), "%T %s must be controlled by the VillageDB", object, name)
+		}
+		service := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "provision", Namespace: "default"}, service)).To(Succeed())
+		Expect(metav1.IsControlledBy(service, villageDB)).To(BeTrue())
+
+		secret := owned["provision-credentials"].(*corev1.Secret)
+		originalPassword := string(secret.Data[rootPasswordKey])
+		Expect(originalPassword).To(HaveLen(passwordLength))
+
+		_, err = reconciler.Reconcile(ctx, request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+		Expect(string(secret.Data[rootPasswordKey])).To(Equal(originalPassword))
 	})
 
 	It("ignores a VillageDB that no longer exists", func() {
