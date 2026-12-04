@@ -3,6 +3,7 @@ namespace: villagesql-operator-system
 namePrefix: villagesql-operator-
 
 resources:
+- ../crd
 - ../rbac
 - ../manager
 - metrics_service.yaml

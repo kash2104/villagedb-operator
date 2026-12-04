@@ -1,0 +1,8 @@
+apiVersion: database.villagesql.com/v1alpha1
+kind: VillageDB
+metadata:
+  name: demo-db
+spec:
+  version: mysql-9.7_0.0.8
+  storage:
+    size: 5Gi
