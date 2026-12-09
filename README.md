@@ -89,8 +89,9 @@ Code layout:
 | kind | v0.27.0 (node image Kubernetes v1.32.2) |
 | Database image | `villagesql/server:mysql-9.7_0.0.8` (amd64 and arm64) |
 
-The image's verified behavior (environment variables, data directory, port, probes, persistence)
-is recorded in [`docs/environment-assessment.md`](docs/environment-assessment.md).
+The image listens on port 3306, keeps its data in `/var/lib/mysql`, and needs
+`MYSQL_ROOT_PASSWORD` the first time it initializes an empty data directory. After that the
+password lives in the data directory and a changed `MYSQL_ROOT_PASSWORD` is ignored.
 
 ## Prerequisites
 
@@ -102,6 +103,15 @@ is recorded in [`docs/environment-assessment.md`](docs/environment-assessment.md
 
 `controller-gen`, `kustomize` and the envtest binaries are downloaded into `./bin` by the
 Makefile on first use.
+
+## Getting the code
+
+```sh
+git clone https://github.com/kash2104/villagedb-operator.git
+cd villagedb-operator
+```
+
+All commands below are run from the repository root.
 
 ## Local development
 
@@ -292,8 +302,7 @@ database keeps serving: `Available=True`, `Ready=False/MissingCredentials`.
 `Failed` means user action is needed; every state is re-evaluated on each reconcile, so the
 phase returns to `Running` once the cause is fixed.
 
-Probes on the database container, based on the image behavior recorded in
-`docs/environment-assessment.md`:
+Probes on the database container, based on how the image behaves:
 
 | Probe | Command | Why |
 |---|---|---|
