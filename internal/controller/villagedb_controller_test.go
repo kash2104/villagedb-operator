@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -30,7 +31,7 @@ var _ = Describe("VillageDB Controller", func() {
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
-		reconciler := &VillageDBReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconciler := newTestReconciler()
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{
 			NamespacedName: types.NamespacedName{Name: villageDB.Name, Namespace: villageDB.Namespace},
 		})
@@ -42,7 +43,7 @@ var _ = Describe("VillageDB Controller", func() {
 		Expect(k8sClient.Create(ctx, villageDB)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, villageDB)).To(Succeed()) })
 
-		reconciler := &VillageDBReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconciler := newTestReconciler()
 		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(villageDB)}
 		_, err := reconciler.Reconcile(ctx, request)
 		Expect(err).NotTo(HaveOccurred())
@@ -71,7 +72,7 @@ var _ = Describe("VillageDB Controller", func() {
 	})
 
 	It("ignores a VillageDB that no longer exists", func() {
-		reconciler := &VillageDBReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconciler := newTestReconciler()
 		result, err := reconciler.Reconcile(ctx, reconcile.Request{
 			NamespacedName: types.NamespacedName{Name: "does-not-exist", Namespace: "default"},
 		})
@@ -79,3 +80,11 @@ var _ = Describe("VillageDB Controller", func() {
 		Expect(result).To(Equal(reconcile.Result{}))
 	})
 })
+
+func newTestReconciler() *VillageDBReconciler {
+	return &VillageDBReconciler{
+		Client:   k8sClient,
+		Scheme:   k8sClient.Scheme(),
+		Recorder: events.NewFakeRecorder(100),
+	}
+}
