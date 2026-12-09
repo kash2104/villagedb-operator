@@ -121,7 +121,7 @@ func TestComputeStatusSetsObservedVersionOnlyWhenAvailable(t *testing.T) {
 		t.Errorf("observed version = %q before the database is available", starting.ObservedVersion)
 	}
 	ready := computeStatus(villageDB, observedWith(corev1.ClaimBound, scheduled, running(true, true)), nil)
-	if ready.ObservedVersion != "mysql-9.7_0.0.8" {
+	if ready.ObservedVersion != testVersion {
 		t.Errorf("observed version = %q, want mysql-9.7_0.0.8", ready.ObservedVersion)
 	}
 }
@@ -191,11 +191,11 @@ func TestConditionTransitionTimeOnlyChangesOnTransition(t *testing.T) {
 
 func TestVillageDBForPod(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: "demo-db-0", Namespace: "apps",
-		Labels: map[string]string{instanceLabel: "demo-db", managedByLabel: managedByLabelValue},
+		Name: sampleName + "-0", Namespace: sampleNamespace,
+		Labels: map[string]string{instanceLabel: sampleName, managedByLabel: managedByLabelValue},
 	}}
 	requests := villageDBForPod(t.Context(), pod)
-	if len(requests) != 1 || requests[0].Name != "demo-db" || requests[0].Namespace != "apps" {
+	if len(requests) != 1 || requests[0].Name != sampleName || requests[0].Namespace != sampleNamespace {
 		t.Errorf("requests = %v, want apps/demo-db", requests)
 	}
 	pod.Labels[managedByLabel] = "someone-else"
