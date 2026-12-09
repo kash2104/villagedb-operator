@@ -1,0 +1,3 @@
+resources:
+- bases/database.villagesql.com_villagedbs.yaml
+# +kubebuilder:scaffold:crdkustomizeresource

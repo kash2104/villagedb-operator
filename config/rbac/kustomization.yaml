@@ -7,3 +7,8 @@ resources:
 - metrics_auth_role.yaml
 - metrics_auth_role_binding.yaml
 - metrics_reader_role.yaml
+# For each CRD, "Admin", "Editor" and "Viewer" roles are scaffolded by
+- villagedb_admin_role.yaml
+- villagedb_editor_role.yaml
+- villagedb_viewer_role.yaml
+
