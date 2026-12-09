@@ -28,6 +28,8 @@ const (
 	ReasonDatabaseStarting       = "DatabaseStarting"
 	ReasonDatabaseReady          = "DatabaseReady"
 	ReasonDatabaseUnavailable    = "DatabaseUnavailable"
+	ReasonDatabaseCrashLooping   = "DatabaseCrashLooping"
+	ReasonImagePullFailed        = "ImagePullFailed"
 	ReasonMissingCredentials     = "MissingCredentials"
 	ReasonInvalidCredentials     = "InvalidCredentials"
 	ReasonStorageMissing         = "StorageMissing"

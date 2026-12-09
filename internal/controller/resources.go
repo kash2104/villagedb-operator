@@ -25,6 +25,10 @@ const (
 	passwordLength          = 32
 	passwordAlphabet        = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	managedByLabelValue     = "villagesql-operator"
+	nameLabel               = "app.kubernetes.io/name"
+	instanceLabel           = "app.kubernetes.io/instance"
+	componentLabel          = "app.kubernetes.io/component"
+	managedByLabel          = "app.kubernetes.io/managed-by"
 	applicationLabelValue   = "villagesql"
 )
 
@@ -57,17 +61,21 @@ func databaseEndpoint(villageDB *databasev1alpha1.VillageDB) string {
 	return fmt.Sprintf("%s.%s.svc.cluster.local:%d", serviceName(villageDB), villageDB.Namespace, databasePort)
 }
 
+func databasePodName(villageDB *databasev1alpha1.VillageDB) string {
+	return statefulSetName(villageDB) + "-0"
+}
+
 func selectorLabels(villageDB *databasev1alpha1.VillageDB) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":     applicationLabelValue,
-		"app.kubernetes.io/instance": villageDB.Name,
+		nameLabel:     applicationLabelValue,
+		instanceLabel: villageDB.Name,
 	}
 }
 
 func commonLabels(villageDB *databasev1alpha1.VillageDB) map[string]string {
 	labels := selectorLabels(villageDB)
-	labels["app.kubernetes.io/component"] = "database"
-	labels["app.kubernetes.io/managed-by"] = managedByLabelValue
+	labels[componentLabel] = "database"
+	labels[managedByLabel] = managedByLabelValue
 	return labels
 }
 
